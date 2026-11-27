@@ -178,7 +178,7 @@ void handleBookList() {
   if (dir) dir.close();
   std::sort(names.begin(), names.end(), naturalLess);
 
-  char num[48];
+  char num[96];   // room for two 20-digit numbers plus the JSON around them
   uint64_t total = SD.totalBytes();
   snprintf(num, sizeof(num), "{\"free\":%llu,\"total\":%llu,\"books\":[", total - SD.usedBytes(), total);
   String json = num;
@@ -201,6 +201,34 @@ void handleBookList() {
     snprintf(num, sizeof(num), ",\"files\":%d,\"bytes\":%llu}", files, bytes);
     json += num;
   }
+  json += "]}";
+  server.send(200, "application/json", json);
+}
+
+// {"files":[{"name":"..","size":123}, ...]} for one book (empty if it doesn't
+// exist yet). The page uses it to skip files that are already on the card.
+void handleFileList() {
+  String book = server.arg("book");
+  if (!isSafeName(book)) {
+    server.send(400, "text/plain", "Bad book name");
+    return;
+  }
+  String json = "{\"files\":[";
+  bool first = true;
+  File dir = SD.open(String(BOOKS_DIR) + "/" + book);
+  while (dir && dir.isDirectory()) {
+    File f = dir.openNextFile();
+    if (!f) break;
+    if (!f.isDirectory()) {
+      if (!first) json += ",";
+      first = false;
+      char num[32];
+      snprintf(num, sizeof(num), ",\"size\":%lu}", (unsigned long)f.size());
+      json += "{\"name\":" + jsonString(String(f.name())) + num;
+    }
+    f.close();
+  }
+  if (dir) dir.close();
   json += "]}";
   server.send(200, "application/json", json);
 }
@@ -240,7 +268,9 @@ void handleUploadChunk() {
       uploadBufLen += n;
       pos += n;
       if (uploadBufLen == sizeof(uploadBuf) && !flushUpload()) {
-        return abandonUpload("Card full or write error");
+        char why[48];
+        snprintf(why, sizeof(why), "card write error at %.1f MB", uploadBytes / 1048576.0f);
+        return abandonUpload(why);
       }
     }
     uploadBytes += up.currentSize;
@@ -254,7 +284,7 @@ void handleUploadChunk() {
 
   } else if (up.status == UPLOAD_FILE_END) {
     if (!uploadFile) return;
-    if (!flushUpload()) return abandonUpload("Card full or write error");
+    if (!flushUpload()) return abandonUpload("card write error at the end of the file");
     uploadFile.close();
     uploadOk = true;
     filesReceived++;
@@ -380,6 +410,7 @@ void enterWifiTransfer() {
   if (!serverRoutesAdded) {
     server.on("/", HTTP_GET, handleRoot);
     server.on("/api/books", HTTP_GET, handleBookList);
+    server.on("/api/files", HTTP_GET, handleFileList);
     server.on("/api/upload", HTTP_POST, handleUploadDone, handleUploadChunk);
     server.on("/api/delete", HTTP_POST, handleDelete);
     server.onNotFound(handleNotFound);

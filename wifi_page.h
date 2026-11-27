@@ -248,6 +248,21 @@ const char WIFI_PAGE[] PROGMEM = R"rawliteral(
     });
   }
 
+  const UPLOAD_ATTEMPTS = 3;   // a file that fails is sent again, up to this many times in all
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  // Files of this book already on the card: { name: size }
+  async function filesOnCard(bookName) {
+    try {
+      const data = await (await fetch('/api/files?book=' + encodeURIComponent(bookName))).json();
+      const sizes = {};
+      data.files.forEach(f => sizes[f.name] = f.size);
+      return sizes;
+    } catch (e) {
+      return {};   // can't tell: send everything
+    }
+  }
+
   // ---- Upload button: send the chosen files one after another ----
   el('upload').onclick = async () => {
     const bookName = el('book').value.trim();
@@ -255,35 +270,66 @@ const char WIFI_PAGE[] PROGMEM = R"rawliteral(
       alert('The book name can\'t contain \\ / : * ? " < > | or start with a dot.');
       return;
     }
-    const total = pickedFiles.reduce((sum, f) => sum + f.size, 0);
-    if (total > freeBytes && !confirm('These files may not fit on the card. Try anyway?')) return;
 
     uploading = true;
     updateUploadButton();
+    el('status').textContent = 'Checking what is already on the player…';
+
+    // Skip files already on the card with the same size, so an interrupted
+    // upload carries on where it stopped
+    const onCard = await filesOnCard(bookName);
+    const toSend = pickedFiles.filter(f => onCard[f.name] !== f.size);
+    const alreadyThere = pickedFiles.length - toSend.length;
+    const total = toSend.reduce((sum, f) => sum + f.size, 0);
+
+    if (!toSend.length) {
+      el('status').textContent = 'All ' + plural(pickedFiles.length, 'file') + ' are already on the player.';
+      uploading = false;
+      updateUploadButton();
+      return;
+    }
+    if (total > freeBytes && !confirm('These files may not fit on the card. Try anyway?')) {
+      el('status').textContent = '';
+      uploading = false;
+      updateUploadButton();
+      return;
+    }
+
     let doneBytes = 0;
     const startTime = Date.now();
 
     try {
-      for (let i = 0; i < pickedFiles.length; i++) {
-        const file = pickedFiles[i];
-        await uploadFile(bookName, file, sentBytes => {
-          const bytes = doneBytes + sentBytes;
-          const seconds = (Date.now() - startTime) / 1000;
-          const rate = bytes / seconds;   // bytes per second
-          el('progress').style.width = (100 * bytes / total) + '%';
-          let text = 'File ' + (i + 1) + ' of ' + pickedFiles.length + ': ' + file.name;
-          if (seconds > 3) {   // wait a moment before showing speed, so it settles
-            const minutesLeft = Math.max(1, Math.ceil((total - bytes) / rate / 60));
-            text += ' · ' + Math.round(rate / 1024) + ' KB/s, about ' + minutesLeft + ' min left';
+      for (let i = 0; i < toSend.length; i++) {
+        const file = toSend[i];
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await uploadFile(bookName, file, sentBytes => {
+              const bytes = doneBytes + sentBytes;
+              const seconds = (Date.now() - startTime) / 1000;
+              const rate = bytes / seconds;   // bytes per second
+              el('progress').style.width = (100 * bytes / total) + '%';
+              let text = 'File ' + (i + 1) + ' of ' + toSend.length + ': ' + file.name;
+              if (attempt > 1) text += ' (try ' + attempt + ')';
+              if (seconds > 3) {   // wait a moment before showing speed, so it settles
+                const minutesLeft = Math.max(1, Math.ceil((total - bytes) / rate / 60));
+                text += ' · ' + Math.round(rate / 1024) + ' KB/s, about ' + minutesLeft + ' min left';
+              }
+              el('status').textContent = text;
+            });
+            break;   // this file is done
+          } catch (e) {
+            if (attempt >= UPLOAD_ATTEMPTS) throw file.name + ': ' + e;
+            el('status').textContent = file.name + ': ' + e + '. Trying again…';
+            await sleep(2000);
           }
-          el('status').textContent = text;
-        });
+        }
         doneBytes += file.size;
       }
 
       el('progress').style.width = '100%';
-      el('status').textContent = 'Done: ' + plural(pickedFiles.length, 'file') +
-        ' added to “' + bookName + '”.';
+      el('status').textContent = 'Done: ' + plural(toSend.length, 'file') +
+        ' added to “' + bookName + '”' +
+        (alreadyThere ? ' (' + alreadyThere + ' already there).' : '.');
       // Clear the form for the next book
       pickedFiles = [];
       el('files').value = '';
@@ -291,7 +337,8 @@ const char WIFI_PAGE[] PROGMEM = R"rawliteral(
       el('chosen').textContent = '';
       el('book').value = '';
     } catch (e) {
-      el('status').textContent = 'Upload stopped: ' + e;
+      el('status').textContent = 'Upload stopped: ' + e +
+        '. Press Upload again to carry on; files already sent are skipped.';
     }
 
     uploading = false;
