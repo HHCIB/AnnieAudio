@@ -1,0 +1,16 @@
+# Your own Wi-Fi names and passwords (template: arduino_secrets.example.h)
+arduino_secrets.h
+
+# Copy of the TF card's Wi-Fi file, if one ends up here
+wifi.txt
+
+# Build output (Sketch > Export Compiled Binary, arduino-cli)
+build/
+
+# Editor settings (can contain local paths)
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
